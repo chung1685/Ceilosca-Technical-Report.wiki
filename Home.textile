@@ -1,0 +1,114 @@
+Dive deep into Ceilosca
+
+
+TECHNICAL REPORT
+KU-OSLAB-2018-02
+
+
+
+
+
+
+
+
+
+
+
+FEB 08, 2018
+Yoonjin Chung
+Chung1685@naver.com
+
+OPERATING SYSTEMS LABORATORY
+KOREA UNIVERSITY
+
+
+ ABSTRACT 
+
+
+본 문서는 오픈스택 컴포넌트인 Ceilosca의 필요성과 세부 구조 및 동작방식을 기술하고 있는 문서이다. 오픈스택의 기존 성능 모니터링 컴포넌트인 Ceilometer와 Monasca와 그 두개의 컴포넌트를 연동한 새로운 컴포넌트인 Ceilosca의 구조 분석을 목표로 한다.
+
+
+
+
+
+ 
+ CONTENTS 
+
+목차
+1.	Motivation	4
+1.1.	Needs	4
+1.2.	Ideas	4
+2.	Components	5
+2.1.	Publisher	5
+2.2.	Storage driver	5
+3.	Architecture	6
+3.1.	Overview	6
+3.2.	Specific structure	6
+
+
+
+ 
+1.	Motivation
+1.1.	Needs
+•	기존의 Ceilometer는 오픈스택 서버 내의 utilization이나 capacity등 현재 사용량에 대한 현재 Monasca보다 다양한 metrics를 수집할 수 있으나, 단순 checking 외에는 특별한 서비스가 제공되지 않았음. 무엇보다, Ceilometer Agent와 API, Database 사이의 communication이 모두 RabbitMQ 위에서 이루어졌기 때문에 오픈스택 서비스 전체의 성능 저하를 불러 일으키는 단점을 가지고 있었음. (물론 구조가 단순하고, 사용하고 있는 MongoDB 스토리지 역시 단순 명확하다는 점에서 장점은 있음.) 
+•	기존의 Monasca는 그에 비해 현재 자원의 상태를 살펴보는 것뿐만 아니라 alarm/thresholding engine등을 제공하면서 특정 자원의 상태가 설정된 threshold를 뛰어 넘으면 alarm을 발생 시키도록 설계되었음. 또한 multi-tenant monitoring 서비스 제공으로 인해 많은 플러그 인들이 함께 동작할 수 있기 때문에, Monasca는 하이퍼바이저의 내부에서 일어나는 일들에 확실히 Ceilometer보다 더 나은 모니터링을 제공하는 데 성공했다고 볼 수 있음. 
+•	뿐만 아니라, Ceilometer가 RabbitMQ를 그냥 사용했던 데에 비해, Monasca는 자체 메시지 큐인 Kafka를 사용하여 더 scalable 하고 빠른 처리 속도를 보장함. Database 역시 MongoDB가 아닌 Influx DB를 사용하여 저장 시간을 단축시키고 Batching (일괄처리)까지 가능하도록 했음. (Libvirt가 Monasca를 활용한 예시 중 하나임.) 
+
+1.2.	Ideas
+•	Monasca는 이러한 improvement에도 불구하고, Ceilometer에 비해 수집하는 metrics의 종류가 다양하지 않고, 정확하지 않았음. 
+•	따라서 Ceilometer의 metrics 수집력과 Monasca의 scalability, performance and monitoring service를 결합하자는 아이디어가 자연스레 등장하였고, CISCO 팀에 의해 Ceilosca가 개발되었음.
+ 
+2.	Components
+2.1.	Publisher
+•	Publisher는 Ceilometer Agent가 수집한 resource data를 Monasca API에 publishing 할 수 있도록 Interface를 제공하는 컴포넌트임. 
+•	이 publisher를 통해 Ceilometer Agent는 기존의 RabbitMQ를 거치지 않고, Monasca API에 바로 data를 forwarding하게 되므로, 기존 Ceilometer의 문제점이었던 전체 서비스 성능 저하 문제를 보완함.
+•	정리하자면, Publisher의 핵심 목적은 Ceilometer Agent가 RabbitMq를 사용하지 대신 Monasca API에 metrics data를 직접 전달할 수 있도록 Interface를 제공함에 있음. 이후, Monasca API로 전달된 data들은 Monasca 내부의 메세지 큐인 Kafka위에서 다뤄지기 때문에 기존 Ceilometer의 오버헤드가 약 2~3배 줄어듦.
+  
+Figure 1. Flow of saving time series 비교. 왼쪽부터 Ceilometer, Ceilosca
+
+2.2.	Storage driver
+•	기존의 Ceilometer storage driver 를 기반으로 구현한 드라이버로, write/read 요청을 Monasca-API로 re-direct 해주는 역할을 함. 
+•	이때, Monasca API는 REST based storage layer로서 취급됨. 또한, Ceilometer-Monasca Driver는 Monasca API의 data structure 와 Ceilometer API의 data structure를 mapping해주는 역할도 하여 두 개의 서로 다른 API가 특별한 변화 없이 소통할 수 있도록 함. 
+•	이로 인해, 기존의 Ceilometer를 사용하던 유저라면 굳이 Ceilometer의 내용을 변경하지 않고도 Ceilosca를 사용할 수 있음.
+3.	Architecture
+3.1.	Overview
+•	In a nutshell, Ceilosca is Ceilometer built on top of Monasca. Monasca를 storage layer로서 활용한 Ceilometer. 즉 기존의 Ceilometer 구조에서 MongoDB의 위치에 Monasca API를 끼워넣은 구조이며, RabbitMQ를 거치지 않고 바로 data를 전송함.
+  
+Figure 2. Ceilosca architecture
+3.2.	Specific structure
+•	Ceilometer
+ 
+Figure 3. Ceilometer structure
+o	Main agent: 
+	Notification, a.k.a Push model agent
+	Central/Compute, a.k.a Pull model agent specification에서 필수(Required)로 지정된 사항은 없음.
+o	이 두 모델 모두 Monasca와의 통합에 포함되어있음. 
+o	Compute Agent는 아마도 libvirt 또는 다른 가상화 계층에서 폴링 할 수있는 Monasca Agent와 가장 중복되는 부분 일 것임
+•	Monasca
+ 
+Figure 4. Monasca structure
+o	Monasca Agent: 모니터링 에이전트. 파이썬 베이스 모니터링 툴. 여러개의 sub-components로 이루어져 있으며 cpu utilization, available memory, status 등등 여러 오픈스택 서비스들에 대한 metrics 를 POST함. 
+	Ceilosca에서 이 컴포넌트를 Ceilometer로 교체한 것이라고 볼 수 있음.
+o	Monasca API: 여러 서비스들, 요소들을 다루는 모니터링 API(RESTful API for monitoring tool). 
+	Metrics: 방대한 양의 metrics 를 저장하고 쿼리를 전송.
+	Statistics: metrics 통계에 대한 query.
+	Alarm Definitions: Alarm 에 대한 정의를 create, update, delete and query
+	Alarms: Query and delete the alarm history.
+	Simple expressive grammar for creating compound alarms composed of alarm subexpressions and logical operators.
+	Alarm severities can be associated with alarms.
+	The complete alarm state transition history is stored and queryable which allows for subsequent root cause analysis (RCA) or advanced analytics.
+	Notification Methods: Create and delete notification methods and associate them with alarms, such as email. Supports the ability to notify users directly via email when an alarm state transitions occur.
+	The Monasca API has both Java and Python implementations available.
+o	Persister: metrics와 alarm state transitions 를 Kafka(Notification Bus)로부터 넘겨 받아 Time-Series Database에 저장함.
+o	Notification/Threshold Engine: 각각 현재 서버에서 지정한 Notification 설정과 Threshold 설정을 Config Database에 저장하기 전 Verifying 하는 엔진.
+o	Kafka: Openstack의 RabbitMq와 같은 역할로, Monasca 컴포넌트간의 데이터 송수신을 담당하는 Bus. Rabbitmq와 분리되어 자체적으로 동작하므로 high performance, distributed, fault-tolerant, and scalable 함.
+o	Metrics and Alarms DB: Persister가 metrics와 alarms을 저장하는 DB. 현재는 Vertica와 influxDB를 지원함. 
+o	Config DB: 여러 configuration이나 information of system 을 저장하는 DB. 현재는 MySQL를 지원함.
+o	Monitoring Client(CLI): 파이썬 기반의 command-line communication 방식. 사용자가 직접 monitoring API를 컨트롤할 수 있게 해줌. 
+o	Monitoring UI: visualizing 을 위한 horizon 대시보드 지원.
+o	Ceilometer Publisher: Ceilometer에 대한 multi-plugin을 지원. 이 컴포넌트를 통해 Ceilometer-Monasca Publisher가 Ceilometer에 붙어 Ceilosca를 구현된 것이고, 이 외에도 다양한 DB에 Ceilometer API를 연결하기 위해 반드시 필요한 컴포넌트임.
+•	Ceilosca: Ceilometer와 Monasca를 크게 변경하지 않고, 각각의 API가 함께 동작할 수 있도록 Publisher와 Storage Driver라는 일종의 통역가와 같은 존재를 중간에 배치함으로써 구현되었음. 즉, Ceilometer와 Monasca 각각의 metrics definition을 mapping 하는 구조가 Ceilosca의 핵심이라고 볼 수 있음.
+ 
+Figure 5. Ceilometer-Monasca Mapping Configuration (Ceilosca_mapping.yaml)
+
+
